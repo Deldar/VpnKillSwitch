@@ -62,6 +62,10 @@ VPN Kill Switch monitors your VPN tunnel using multiple local and remote signals
 3. Open Dashboard: Turn on the protection toggle. The status cards display live tunnel health.
 4. Emergency cleanup: Click "Clear firewall rules" in the sidebar or tray menu at any time to remove all rules created by the application.
 
+### Optional expected egress country
+
+Set `RequiredEgressCountry` in `appsettings.json` to an ISO 3166-1 alpha-2 country code (for example `DE`) to reject a tunnel exit in a different or unknown country. Leave it empty to allow any confirmed non-direct egress. Egress services must return the public IPv4 address, country and network/ASN; plain IP-only endpoints alone cannot establish that the exit differs from the direct ISP. If the direct or tunnel identity cannot be verified, protected apps remain blocked. Recovery requires distinct fresh egress samples, not repeated reads of the same cached result.
+
 ### Start with Windows
 
 To run the application on startup:

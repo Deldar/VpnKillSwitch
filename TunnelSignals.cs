@@ -146,7 +146,8 @@ internal static class TunnelSignals
         string proxyScheme,
         string[] services,
         int timeoutMs,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? requiredCountry = null)
     {
         if (services.Length == 0)
             return SignalReading.Unknown("egress identity", "no egress service is configured");
@@ -161,15 +162,28 @@ internal static class TunnelSignals
         if (proxyPort > 0 && proxyHost is not null)
         {
             EgressInfo? viaProxy = await QueryEgressAsync(proxyHost, proxyPort, proxyScheme, services, timeoutMs, direct, cancellationToken, forceDirect: false).ConfigureAwait(false);
-            if (viaProxy is not null)
-                tunnel = viaProxy;
+            // A configured proxy must itself pass the identity check.
+            tunnel = viaProxy;
         }
 
+        return EvaluateEgress(tunnel, directEgress, requiredCountry);
+    }
+
+    internal static SignalReading EvaluateEgress(EgressInfo? tunnel, EgressInfo? directEgress, string? requiredCountry)
+    {
         if (tunnel is null)
             return SignalReading.Down("egress identity", "the egress service could not be reached through the tunnel");
 
+        if (!string.IsNullOrWhiteSpace(requiredCountry))
+        {
+            if (string.IsNullOrWhiteSpace(tunnel.CountryCode))
+                return SignalReading.Unknown("egress identity", "the tunnel country could not be verified");
+            if (!string.Equals(tunnel.CountryCode, requiredCountry.Trim(), StringComparison.OrdinalIgnoreCase))
+                return SignalReading.Down("egress identity", $"tunnel exits in {tunnel.CountryCode}, expected {requiredCountry}");
+        }
+
         if (directEgress is null)
-            return SignalReading.Healthy("egress identity", $"tunnel exits at {tunnel} and no direct IPv4 path is available");
+            return SignalReading.Unknown("egress identity", "the direct egress could not be verified");
 
         if (EgressInfo.SameAddress(tunnel, directEgress))
             return SignalReading.Down("egress identity", $"both paths exit at {tunnel.Ip}, so nothing is being tunnelled");
@@ -177,7 +191,10 @@ internal static class TunnelSignals
         if (EgressInfo.SameNetwork(tunnel, directEgress))
             return SignalReading.Down("egress identity", $"tunnel and direct traffic both leave through {tunnel.NetworkLabel}, so nothing is being tunnelled");
 
-        return SignalReading.Healthy("egress identity", $"tunnel {tunnel} direct {directEgress} via {direct.Name}");
+        if (string.IsNullOrWhiteSpace(tunnel.Network) || string.IsNullOrWhiteSpace(directEgress.Network))
+            return SignalReading.Unknown("egress identity", "the tunnel and direct networks could not both be verified");
+
+        return SignalReading.Healthy("egress identity", $"tunnel {tunnel} direct {directEgress}");
     }
 
     public static async Task<SignalReading> HealthEndpointAsync(string url, int timeoutMs, CancellationToken cancellationToken)
@@ -333,7 +350,10 @@ internal static class TunnelSignals
             {
                 string body = await client.GetStringAsync(uri, cancellationToken).ConfigureAwait(false);
                 EgressInfo? parsed = EgressInfo.Parse(body);
-                if (parsed is not null)
+                // A plain-IP service is insufficient to distinguish two addresses
+                // belonging to the same ISP. Try the remaining services for ASN data.
+                if (parsed is not null && !string.IsNullOrWhiteSpace(parsed.Network) &&
+                    !string.IsNullOrWhiteSpace(parsed.CountryCode))
                     return parsed;
             }
             catch (Exception)
@@ -388,24 +408,12 @@ internal static class TunnelSignals
         if (direct is null)
             return;
 
-        try
-        {
-            socket.Bind(new IPEndPoint(direct.Address, 0));
-        }
-        catch (Exception)
-        {
-        }
-
-        try
-        {
-            socket.SetSocketOption(
-                SocketOptionLevel.IP,
-                (SocketOptionName)IpUnicastIf,
-                IPAddress.HostToNetworkOrder(direct.Index));
-        }
-        catch (Exception)
-        {
-        }
+        // Never silently fall back to another interface for the direct probe.
+        socket.Bind(new IPEndPoint(direct.Address, 0));
+        socket.SetSocketOption(
+            SocketOptionLevel.IP,
+            (SocketOptionName)IpUnicastIf,
+            IPAddress.HostToNetworkOrder(direct.Index));
     }
 
     private sealed record DirectPath(IPAddress Address, int Index, string Name);
@@ -442,10 +450,11 @@ internal static class TunnelSignals
                 JsonElement root = document.RootElement;
 
                 string? ip = Read(root, "ip") ?? Read(root, "query") ?? Read(root, "IPv4");
-                if (string.IsNullOrWhiteSpace(ip))
+                if (string.IsNullOrWhiteSpace(ip) || !IPAddress.TryParse(ip, out IPAddress? address) ||
+                    address.AddressFamily != AddressFamily.InterNetwork)
                     return null;
 
-                string? country = Read(root, "country_code") ?? Read(root, "countryCode");
+                string? country = Read(root, "country_code") ?? Read(root, "countryCode") ?? Read(root, "country");
                 string? network = Read(root, "org") ?? Read(root, "as") ?? Read(root, "asn");
 
                 return new EgressInfo(ip.Trim(), Normalize(country), NormalizeNetwork(network));

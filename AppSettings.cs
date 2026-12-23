@@ -16,6 +16,7 @@ public sealed class AppSettings
     public string[] AdapterPatterns { get; set; } = [];
 
     public bool CheckEgressIdentity { get; set; } = true;
+    public string RequiredEgressCountry { get; set; } = string.Empty;
 
     public string[] EgressServices { get; set; } = [.. TunnelSignals.DefaultEgressServices];
 
@@ -123,11 +124,14 @@ public sealed class AppSettings
             $"auto-detected tunnel: processes=[{string.Join(", ", processes)}] adapters=[{string.Join(", ", adapters)}] proxy port={ProxyPort}");
     }
 
+    [JsonIgnore]
+    public bool RequiresEgressIdentity => CheckEgressIdentity || !string.IsNullOrWhiteSpace(RequiredEgressCountry);
+
     public bool HasAnySignal =>
         ProxyPort > 0 ||
         ProxyProcesses.Length > 0 ||
         AdapterPatterns.Length > 0 ||
-        CheckEgressIdentity ||
+        RequiresEgressIdentity ||
         !string.IsNullOrWhiteSpace(HealthCheckUrl);
 
     private static void ApplyLegacy(AppSettings settings, string json)

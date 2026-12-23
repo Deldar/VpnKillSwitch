@@ -32,6 +32,8 @@ public sealed class GuardController : IDisposable
     private IReadOnlyList<string> _refused = [];
     private SignalReading? _egressReading;
     private DateTimeOffset _egressAt = DateTimeOffset.MinValue;
+    private long _egressGeneration;
+    private long _lastCountedEgressGeneration = -1;
     private DateTimeOffset _lastEvaluation = DateTimeOffset.MinValue;
     private List<string> _appliedPaths = [];
     private bool _blocking;
@@ -239,6 +241,9 @@ public sealed class GuardController : IDisposable
         }
         catch (Exception ex)
         {
+            _safeStreak = 0;
+            _lastCountedEgressGeneration = _egressGeneration;
+            Block("tunnel evaluation failed");
             SetError(ex.Message);
             Diagnostics.Write("guard", "evaluation failed: " + ex.Message);
         }
@@ -356,7 +361,7 @@ public sealed class GuardController : IDisposable
                 .ConfigureAwait(false));
         }
 
-        if (_settings.CheckEgressIdentity && _settings.EgressServices.Length > 0)
+        if (_settings.RequiresEgressIdentity)
             readings.Add(await EgressReadingAsync(cancellationToken, forceFreshEgress).ConfigureAwait(false));
 
         return readings;
@@ -376,13 +381,6 @@ public sealed class GuardController : IDisposable
         if (!forceFresh && _egressReading is not null && age < TimeSpan.FromMilliseconds(interval))
             return _egressReading.Value;
 
-        if (!forceFresh && _egressReading is not null && age > TimeSpan.FromMilliseconds(interval * 2L))
-        {
-            return SignalReading.Unknown(
-                "egress identity",
-                $"the last check is {age.TotalSeconds:F0} s old, which is too stale to trust");
-        }
-
         SignalReading fresh = await TunnelSignals
             .EgressIdentityAsync(
                 _settings.ProxyHost,
@@ -390,11 +388,13 @@ public sealed class GuardController : IDisposable
                 _settings.ProxyScheme,
                 _settings.EgressServices,
                 Math.Max(3000, Math.Clamp(_settings.ProbeTimeoutMs, 200, 10000)),
-                cancellationToken)
+                cancellationToken,
+                _settings.RequiredEgressCountry)
             .ConfigureAwait(false);
 
         _egressReading = fresh;
         _egressAt = DateTimeOffset.Now;
+        _egressGeneration++;
         return fresh;
     }
 
@@ -416,12 +416,14 @@ public sealed class GuardController : IDisposable
         switch (verdict)
         {
             case GuardVerdict.NotConfigured:
-                SetError("nothing is configured to detect the tunnel, so no decision can be made");
                 _safeStreak = 0;
+                _lastCountedEgressGeneration = _egressGeneration;
+                Block("nothing is configured to verify the tunnel");
                 break;
 
             case GuardVerdict.Safe:
-                _safeStreak++;
+                _safeStreak = RecoveryEvidence.Advance(_safeStreak,
+                    _settings.RequiresEgressIdentity, _egressGeneration, ref _lastCountedEgressGeneration);
                 if (_blocking && _safeStreak >= Math.Max(2, _settings.RecoveryThreshold))
                     Unblock($"the tunnel looked healthy {_safeStreak} times in a row");
 
@@ -429,6 +431,7 @@ public sealed class GuardController : IDisposable
 
             default:
                 _safeStreak = 0;
+                _lastCountedEgressGeneration = _egressGeneration;
                 Block(verdict == GuardVerdict.Leaking
                     ? "traffic is not going through the tunnel"
                     : "the tunnel state could not be confirmed");
