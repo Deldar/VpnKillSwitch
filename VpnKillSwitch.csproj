@@ -14,6 +14,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Assets\app.ico" />
+    <Compile Remove="tests\**\*.cs" />
   </ItemGroup>
 
 </Project>

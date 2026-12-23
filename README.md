@@ -62,6 +62,10 @@ VPN Kill Switch monitors your VPN tunnel using multiple local and remote signals
 3. Open Dashboard: Turn on the protection toggle. The status cards display live tunnel health.
 4. Emergency cleanup: Click "Clear firewall rules" in the sidebar or tray menu at any time to remove all rules created by the application.
 
+### Optional expected egress country
+
+Set `AllowedEgressCountries` in `appsettings.json` to an array of ISO 3166-1 alpha-2 country codes (for example `["DE", "FR"]`) to reject tunnel exits outside your permitted locations or with an unknown country. An empty array allows any confirmed non-direct egress. The allowlist is a network privacy control, not a way to establish eligibility for a third-party service. Egress services must return the public IPv4 address, country and network/ASN; plain IP-only endpoints alone cannot establish that the exit differs from the direct ISP. If the direct or tunnel identity cannot be verified, protected apps remain blocked. Recovery requires distinct fresh egress samples, not repeated reads of the same cached result.
+
 ### Start with Windows
 
 To run the application on startup:
@@ -136,3 +140,6 @@ dotnet build -c Release
 ### نکته مهم
 
 VpnKillSwitch برای کاهش احتمال نشت ترافیک در اثر قطع VPN طراحی شده است. میزان محافظت به نحوه تشخیص وضعیت تونل، پیکربندی VPN، قوانین فایروال و نوع ترافیک بستگی دارد. پیش از اتکا به آن برای محافظت از ارتباطات حساس، عملکرد برنامه را در شرایط مختلف قطع و وصل VPN آزمایش کنید.
+
+
+**Synthetic DNS / TUN:** If the system DNS returns a synthetic IPv4 address in 198.18.0.0/15 for a diagnostic host, the direct egress probe resolves that public host via Google DNS-over-HTTPS (`https://dns.google/resolve`). Only diagnostic hostnames are queried. The HTTPS egress check remains bound to the physical NIC; unavailable DNS or unavailable direct egress remains unverified (blocked).
