@@ -140,3 +140,6 @@ dotnet build -c Release
 ### نکته مهم
 
 VpnKillSwitch برای کاهش احتمال نشت ترافیک در اثر قطع VPN طراحی شده است. میزان محافظت به نحوه تشخیص وضعیت تونل، پیکربندی VPN، قوانین فایروال و نوع ترافیک بستگی دارد. پیش از اتکا به آن برای محافظت از ارتباطات حساس، عملکرد برنامه را در شرایط مختلف قطع و وصل VPN آزمایش کنید.
+
+
+**Synthetic DNS / TUN:** If the system DNS returns a synthetic IPv4 address in 198.18.0.0/15 for a diagnostic host, the direct egress probe resolves that public host via Google DNS-over-HTTPS (`https://dns.google/resolve`). Only diagnostic hostnames are queried. The HTTPS egress check remains bound to the physical NIC; unavailable DNS or unavailable direct egress remains unverified (blocked).

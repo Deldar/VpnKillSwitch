@@ -34,6 +34,9 @@ public enum GuardVerdict
 internal static class TunnelSignals
 {
     private const int IpUnicastIf = 31;
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (EgressInfo Info, DateTimeOffset Expiry)> EgressMetadataCache = new();
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (IPAddress Address, DateTimeOffset Expiry)> PhysicalDnsCache = new();
 
     public static readonly int[] CommonProxyPorts =
     [
@@ -341,6 +344,7 @@ internal static class TunnelSignals
     {
         using HttpClient client = CreateClient(proxyHost, proxyPort, proxyScheme, timeoutMs, forceDirect ? direct : null);
 
+        string? observedIp = null;
         foreach (string service in services)
         {
             if (!Uri.TryCreate(service, UriKind.Absolute, out Uri? uri))
@@ -350,11 +354,24 @@ internal static class TunnelSignals
             {
                 string body = await client.GetStringAsync(uri, cancellationToken).ConfigureAwait(false);
                 EgressInfo? parsed = EgressInfo.Parse(body);
-                // A plain-IP service is insufficient to distinguish two addresses
-                // belonging to the same ISP. Try the remaining services for ASN data.
-                if (parsed is not null && !string.IsNullOrWhiteSpace(parsed.Network) &&
-                    !string.IsNullOrWhiteSpace(parsed.CountryCode))
+                if (parsed is null)
+                    continue;
+
+                // Verify the live public IP on each probe. Cache only its metadata,
+                // to avoid exhausting geolocation quotas with repeated identical IPs.
+                observedIp ??= parsed.Ip;
+                if (!string.Equals(observedIp, parsed.Ip, StringComparison.OrdinalIgnoreCase))
+                    return null;
+                if (!string.IsNullOrWhiteSpace(parsed.Network) && !string.IsNullOrWhiteSpace(parsed.CountryCode))
+                {
+                    if (EgressMetadataCache.Count >= 128)
+                        EgressMetadataCache.Clear();
+                    EgressMetadataCache[parsed.Ip] = (parsed, DateTimeOffset.UtcNow.AddMinutes(30));
                     return parsed;
+                }
+                if (EgressMetadataCache.TryGetValue(parsed.Ip, out var cached) &&
+                    cached.Expiry > DateTimeOffset.UtcNow)
+                    return cached.Info;
             }
             catch (Exception)
             {
@@ -374,7 +391,9 @@ internal static class TunnelSignals
             ConnectCallback = async (context, token) =>
             {
                 IPAddress[] resolved = await Dns.GetHostAddressesAsync(context.DnsEndPoint.Host, token).ConfigureAwait(false);
-                IPAddress? target = resolved.FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork);
+                IPAddress? target = bindDirect is null
+                    ? resolved.FirstOrDefault(address => address.AddressFamily == AddressFamily.InterNetwork)
+                    : await ResolvePhysicalTargetAsync(context.DnsEndPoint.Host, resolved, timeoutMs, token).ConfigureAwait(false);
 
                 if (target is null)
                     throw new SocketException((int)SocketError.HostNotFound);
@@ -402,6 +421,70 @@ internal static class TunnelSignals
 
         return new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(Math.Max(500, timeoutMs)) };
     }
+
+    // Synthetic DNS addresses work inside the tunnel, not on the physical NIC.
+    internal static bool IsSyntheticIpv4(IPAddress address)
+    {
+        byte[] bytes = address.GetAddressBytes();
+        return bytes.Length == 4 && bytes[0] == 198 && (bytes[1] == 18 || bytes[1] == 19);
+    }
+
+    private static bool IsPublicIpv4(IPAddress address)
+    {
+        byte[] b = address.GetAddressBytes();
+        return b.Length == 4 && !IsSyntheticIpv4(address) &&
+            b[0] != 0 && b[0] != 10 && b[0] != 127 && b[0] < 224 &&
+            !(b[0] == 169 && b[1] == 254) &&
+            !(b[0] == 172 && b[1] >= 16 && b[1] <= 31) &&
+            !(b[0] == 192 && b[1] == 168) &&
+            !(b[0] == 100 && b[1] >= 64 && b[1] <= 127);
+    }
+
+    internal static IPAddress? ParsePublicDnsAnswer(string body)
+    {
+        using JsonDocument doc = JsonDocument.Parse(body);
+        if (!doc.RootElement.TryGetProperty("Status", out JsonElement status) ||
+            status.GetInt32() != 0 ||
+            !doc.RootElement.TryGetProperty("Answer", out JsonElement answers) ||
+            answers.ValueKind != JsonValueKind.Array)
+            return null;
+        foreach (JsonElement answer in answers.EnumerateArray())
+        {
+            if (answer.TryGetProperty("type", out JsonElement type) && type.GetInt32() == 1 &&
+                answer.TryGetProperty("data", out JsonElement data) &&
+                IPAddress.TryParse(data.GetString(), out IPAddress? ip) && IsPublicIpv4(ip))
+                return ip;
+        }
+        return null;
+    }
+
+    private static async Task<IPAddress?> ResolvePhysicalTargetAsync(string host, IPAddress[] resolved, int timeoutMs, CancellationToken token)
+    {
+        IPAddress? real = resolved.FirstOrDefault(IsPublicIpv4);
+        if (real is not null)
+            return real;
+        if (!resolved.Any(IsSyntheticIpv4))
+            return null;
+
+        if (PhysicalDnsCache.TryGetValue(host, out var cached) && cached.Expiry > DateTimeOffset.UtcNow)
+            return cached.Address;
+
+        // Only resolve the diagnostic hostname; the actual direct probe
+        // still binds to the physical NIC and validates its TLS certificate.
+        using var handler = new SocketsHttpHandler { UseProxy = false, ConnectTimeout = TimeSpan.FromMilliseconds(Math.Max(300, timeoutMs)) };
+        using var client = new HttpClient(handler) { Timeout = TimeSpan.FromMilliseconds(Math.Max(500, timeoutMs)) };
+        string body = await client.GetStringAsync(
+            "https://dns.google/resolve?name=" + Uri.EscapeDataString(host) + "&type=A", token).ConfigureAwait(false);
+        IPAddress? target = ParsePublicDnsAnswer(body);
+        if (target is not null)
+        {
+            if (PhysicalDnsCache.Count >= 128)
+                PhysicalDnsCache.Clear();
+            PhysicalDnsCache[host] = (target, DateTimeOffset.UtcNow.AddSeconds(60));
+        }
+        return target;
+    }
+
 
     private static void ForceInterface(Socket socket, DirectPath? direct)
     {
@@ -456,6 +539,11 @@ internal static class TunnelSignals
 
                 string? country = Read(root, "country_code") ?? Read(root, "countryCode") ?? Read(root, "country");
                 string? network = Read(root, "org") ?? Read(root, "as") ?? Read(root, "asn");
+                if (root.TryGetProperty("connection", out JsonElement connection) &&
+                    connection.ValueKind == JsonValueKind.Object &&
+                    connection.TryGetProperty("asn", out JsonElement asn) &&
+                    asn.TryGetInt32(out int asNumber) && asNumber > 0)
+                    network = $"AS{asNumber}";
 
                 return new EgressInfo(ip.Trim(), Normalize(country), NormalizeNetwork(network));
             }

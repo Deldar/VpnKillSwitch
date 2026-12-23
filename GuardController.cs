@@ -126,6 +126,10 @@ public sealed class GuardController : IDisposable
 
         Diagnostics.Write("guard", "armed");
 
+        // Start fail-closed and require fresh evidence before releasing rules.
+        if (_firewall is not null)
+            Block("initial verification pending");
+
         _run = new CancellationTokenSource();
         _loop = Task.Run(() => LoopAsync(_run.Token));
         await EvaluateAsync(CancellationToken.None).ConfigureAwait(false);
@@ -359,6 +363,14 @@ public sealed class GuardController : IDisposable
             readings.Add(await TunnelSignals
                 .HealthEndpointAsync(_settings.HealthCheckUrl, timeout, cancellationToken)
                 .ConfigureAwait(false));
+        }
+
+        // A failed local signal can block promptly; don't wait for HTTP probes.
+        if (readings.Any(r => r.State == SignalState.Down))
+        {
+            _egressReading = null;
+            _egressAt = DateTimeOffset.MinValue;
+            return readings;
         }
 
         if (_settings.RequiresEgressIdentity)

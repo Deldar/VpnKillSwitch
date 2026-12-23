@@ -95,6 +95,8 @@ internal sealed class FirewallClient
         {
             try
             {
+                if (ExistingRulesMatch(programPaths))
+                    return FirewallResult.Ok(programPaths.Count, $"retained {programPaths.Count} verified block rule(s)");
                 RemoveAllLocked();
             }
             catch (Exception ex)
@@ -131,6 +133,27 @@ internal sealed class FirewallClient
 
             return FirewallResult.Ok(wanted.Count, $"blocking {wanted.Count} executable path(s)");
         }
+    }
+
+    private bool ExistingRulesMatch(IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0 || paths.Count > SlotCount)
+            return false;
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string name in SlotNames())
+        {
+            if (!Exists(name)) continue;
+            dynamic rule = _policy.Rules.Item(name);
+            if (!(bool)rule.Enabled || (int)rule.Direction != DirectionOut ||
+                (int)rule.Action != ActionBlock || (int)rule.Protocol != ProtocolAny ||
+                (int)rule.Profiles != ProfileAll || (string)rule.Grouping != Group ||
+                !string.Equals((string)rule.InterfaceTypes, "All", StringComparison.OrdinalIgnoreCase))
+                return false;
+            found.Add((string)rule.ApplicationName);
+        }
+        if (LegacySlotNames().Any(Exists))
+            return false;
+        return found.Count == paths.Count && paths.All(found.Contains);
     }
 
     public FirewallResult Clear()
