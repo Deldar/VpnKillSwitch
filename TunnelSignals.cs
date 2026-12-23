@@ -147,7 +147,7 @@ internal static class TunnelSignals
         string[] services,
         int timeoutMs,
         CancellationToken cancellationToken,
-        string? requiredCountry = null)
+        IReadOnlyCollection<string>? allowedCountries = null)
     {
         if (services.Length == 0)
             return SignalReading.Unknown("egress identity", "no egress service is configured");
@@ -166,20 +166,20 @@ internal static class TunnelSignals
             tunnel = viaProxy;
         }
 
-        return EvaluateEgress(tunnel, directEgress, requiredCountry);
+        return EvaluateEgress(tunnel, directEgress, allowedCountries);
     }
 
-    internal static SignalReading EvaluateEgress(EgressInfo? tunnel, EgressInfo? directEgress, string? requiredCountry)
+    internal static SignalReading EvaluateEgress(EgressInfo? tunnel, EgressInfo? directEgress, IReadOnlyCollection<string>? allowedCountries)
     {
         if (tunnel is null)
             return SignalReading.Down("egress identity", "the egress service could not be reached through the tunnel");
 
-        if (!string.IsNullOrWhiteSpace(requiredCountry))
+        if (allowedCountries is { Count: > 0 })
         {
             if (string.IsNullOrWhiteSpace(tunnel.CountryCode))
                 return SignalReading.Unknown("egress identity", "the tunnel country could not be verified");
-            if (!string.Equals(tunnel.CountryCode, requiredCountry.Trim(), StringComparison.OrdinalIgnoreCase))
-                return SignalReading.Down("egress identity", $"tunnel exits in {tunnel.CountryCode}, expected {requiredCountry}");
+            if (!allowedCountries.Any(country => string.Equals(tunnel.CountryCode, country?.Trim(), StringComparison.OrdinalIgnoreCase)))
+                return SignalReading.Down("egress identity", $"tunnel exits in {tunnel.CountryCode}, which is not an allowed country");
         }
 
         if (directEgress is null)

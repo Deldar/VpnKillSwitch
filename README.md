@@ -64,7 +64,7 @@ VPN Kill Switch monitors your VPN tunnel using multiple local and remote signals
 
 ### Optional expected egress country
 
-Set `RequiredEgressCountry` in `appsettings.json` to an ISO 3166-1 alpha-2 country code (for example `DE`) to reject a tunnel exit in a different or unknown country. Leave it empty to allow any confirmed non-direct egress. Egress services must return the public IPv4 address, country and network/ASN; plain IP-only endpoints alone cannot establish that the exit differs from the direct ISP. If the direct or tunnel identity cannot be verified, protected apps remain blocked. Recovery requires distinct fresh egress samples, not repeated reads of the same cached result.
+Set `AllowedEgressCountries` in `appsettings.json` to an array of ISO 3166-1 alpha-2 country codes (for example `["DE", "FR"]`) to reject tunnel exits outside your permitted locations or with an unknown country. An empty array allows any confirmed non-direct egress. The allowlist is a network privacy control, not a way to establish eligibility for a third-party service. Egress services must return the public IPv4 address, country and network/ASN; plain IP-only endpoints alone cannot establish that the exit differs from the direct ISP. If the direct or tunnel identity cannot be verified, protected apps remain blocked. Recovery requires distinct fresh egress samples, not repeated reads of the same cached result.
 
 ### Start with Windows
 

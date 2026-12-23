@@ -389,7 +389,7 @@ public sealed class GuardController : IDisposable
                 _settings.EgressServices,
                 Math.Max(3000, Math.Clamp(_settings.ProbeTimeoutMs, 200, 10000)),
                 cancellationToken,
-                _settings.RequiredEgressCountry)
+                _settings.AllowedEgressCountries)
             .ConfigureAwait(false);
 
         _egressReading = fresh;

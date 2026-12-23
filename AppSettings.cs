@@ -16,7 +16,7 @@ public sealed class AppSettings
     public string[] AdapterPatterns { get; set; } = [];
 
     public bool CheckEgressIdentity { get; set; } = true;
-    public string RequiredEgressCountry { get; set; } = string.Empty;
+    public string[] AllowedEgressCountries { get; set; } = [];
 
     public string[] EgressServices { get; set; } = [.. TunnelSignals.DefaultEgressServices];
 
@@ -125,7 +125,7 @@ public sealed class AppSettings
     }
 
     [JsonIgnore]
-    public bool RequiresEgressIdentity => CheckEgressIdentity || !string.IsNullOrWhiteSpace(RequiredEgressCountry);
+    public bool RequiresEgressIdentity => CheckEgressIdentity || AllowedEgressCountries.Length > 0;
 
     public bool HasAnySignal =>
         ProxyPort > 0 ||
